@@ -1,0 +1,68 @@
+name: "Personal Build (ad-hoc signed)"
+
+# Builds the personal/bugfixes branch on a GitHub macOS runner so no local Xcode
+# install is needed. The app is ad-hoc signed (no Apple Developer certificate),
+# which is fine for running on your own Mac.
+on:
+  workflow_dispatch:
+  push:
+    branches: [personal/bugfixes]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode (26.6 to match upstream, else newest installed)
+        run: |
+          set -euo pipefail
+          XCODE_PATH="/Applications/Xcode_26.6.app"
+          if [[ ! -d "$XCODE_PATH" ]]; then
+            XCODE_PATH="$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+          fi
+          sudo xcode-select -s "$XCODE_PATH"
+          xcodebuild -version
+
+      - name: Resolve Swift packages
+        run: xcodebuild -resolvePackageDependencies -project boringNotch.xcodeproj
+
+      - name: Build (Release, universal, ad-hoc signed)
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project boringNotch.xcodeproj \
+            -scheme boringNotch \
+            -configuration Release \
+            -destination "generic/platform=macOS" \
+            -derivedDataPath build \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGN_STYLE=Manual \
+            DEVELOPMENT_TEAM="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            | tee build.log | grep -E "error:|warning: .*deprecated|BUILD (SUCCEEDED|FAILED)" || true
+          grep -q "BUILD SUCCEEDED" build.log
+
+      - name: Package app
+        run: |
+          set -euo pipefail
+          APP="$(find build/Build/Products/Release -maxdepth 1 -name '*.app' | head -1)"
+          codesign --verify --deep --verbose=2 "$APP"
+          ditto -c -k --keepParent "$APP" BoringNotch-personal.zip
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: BoringNotch-personal
+          path: BoringNotch-personal.zip
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: failure()
+        with:
+          name: build-log
+          path: build.log
